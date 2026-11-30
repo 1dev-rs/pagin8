@@ -11,6 +11,8 @@ public static class Pagin8Runtime
         _config = config;
     }
 
+    public static bool IsInitialized => _config is not null;
+
     public static ServiceConfiguration Config =>
         _config ?? throw new InvalidOperationException("Pagin8 not initialized. Call AddPagin8() in your DI setup.");
 }

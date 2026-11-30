@@ -85,9 +85,37 @@ public class TokenContextValidator(IPagin8MetadataProvider metadataProvider, Ser
         return isValid;
     }
 
-    private bool CanBeFiltered<T>(string field) where T : class => metadataProvider.IsFieldFilterable<T>(field);
+    private bool CanBeFiltered<T>(string field) where T : class
+    {
+        var allowed = metadataProvider.IsFieldFilterable<T>(field);
+        if (allowed) WarnIfJsonIgnored<T>(field, "filter");
+        return allowed;
+    }
 
-    private bool CanBeSorted<T>(string field) where T : class => metadataProvider.IsFieldSortable<T>(field) || field.Equals(QueryConstants.KeyPlaceholder, StringComparison.OrdinalIgnoreCase);
+    private bool CanBeSorted<T>(string field) where T : class
+    {
+        if (field.Equals(QueryConstants.KeyPlaceholder, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var allowed = metadataProvider.IsFieldSortable<T>(field);
+        if (allowed) WarnIfJsonIgnored<T>(field, "sort");
+        return allowed;
+    }
+
+    private void WarnIfJsonIgnored<T>(string field, string operation) where T : class
+    {
+        var prop = typeof(T).GetProperty(field, BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance);
+        if (prop is null) return;
+
+        var hasJsonIgnore = prop.GetCustomAttributes(inherit: true)
+            .Any(a => a.GetType().Name == "JsonIgnoreAttribute");
+        if (hasJsonIgnore)
+        {
+            logger.LogWarning(
+                "Query performed {Operation} on [JsonIgnore] property '{Field}' of type '{Type}'. Add [NonFilterable] and [NonSortable] if this property should not be queryable.",
+                operation, field, typeof(T).Name);
+        }
+    }
 
     private bool CanBeSelected<T>(string field) where T : class => metadataProvider.IsFieldInMeta<T>(field) || field.Equals(QueryConstants.SelectAsterisk);
 }

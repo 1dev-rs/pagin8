@@ -65,7 +65,7 @@ public class DateProcessor : IDateProcessor
         }
 
         var startOfTargetWeek = targetDate.AddDays(-WeekDaysToSubtract(targetDate)).Date;
-        var endOfTargetWeek = targetDate.AddDays(WeekDaysToAdd(targetDate)).Date.AddTicks(-1);
+        var endOfTargetWeek = startOfTargetWeek.AddDays(7).AddTicks(-1);
 
         return goBackwards
             ? (startOfTargetWeek, currentDate)

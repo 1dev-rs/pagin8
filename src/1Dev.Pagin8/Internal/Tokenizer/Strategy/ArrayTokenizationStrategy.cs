@@ -18,7 +18,7 @@ public class ArrayTokenizationStrategy : ITokenizationStrategy
             ? TokenHelper.ArrayPattern
             : TokenHelper.NestedArrayPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code);
 
         var field = match.Groups["field"].Value;
@@ -39,10 +39,10 @@ public class ArrayTokenizationStrategy : ITokenizationStrategy
         TokenValidator.ValidateNesting(nestingLevel);
 
         var pattern = nestingLevel == 1
-            ? TokenHelper.InPattern
-            : TokenHelper.NestedInPattern;
+            ? TokenHelper.ArrayPattern
+            : TokenHelper.NestedArrayPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code);
 
         var field = match.Groups["field"].Value;

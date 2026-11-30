@@ -55,7 +55,8 @@ public class LinqTokenVisitor<T>(IPagin8MetadataProvider metadata, IDateProcesso
         Expression right;
         if (propertyType.IsEnum)
         {
-            var enumValue = Enum.Parse(propertyType, token.Value, ignoreCase: true);
+            if (!Enum.TryParse(propertyType, token.Value, ignoreCase: true, out var enumValue) || enumValue is null)
+                throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value '{token.Value}' as {propertyType.Name}");
             right = Expression.Constant(enumValue);
         }
         else if (isText)
@@ -330,17 +331,32 @@ public class LinqTokenVisitor<T>(IPagin8MetadataProvider metadata, IDateProcesso
 
     public IQueryable<T> Visit(DateRangeToken token, IQueryable<T> queryable)
     {
-        var columnName = GetColumnInfo(token.Field).Name;
+        var columnInfo = GetColumnInfo(token.Field)
+            ?? throw new Pagin8Exception(Pagin8StatusCode.Pagin8_TokenFieldInvalid.Code, $"Field '{token.Field}' does not exist on type '{typeof(T).Name}'.");
+        var underlyingType = Nullable.GetUnderlyingType(columnInfo.Type) ?? columnInfo.Type;
+        if (underlyingType != typeof(DateTime) && underlyingType != typeof(DateOnly) && underlyingType != typeof(DateTimeOffset))
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_UnsupportedComparison.Code, $"Date range operator is not supported for field '{token.Field}' of type {underlyingType.Name}.");
+        var columnName = columnInfo.Name;
         var propertyOrField = GetPropertyExpression(columnName);
         var currentDate = DateTime.Now;
         var goBackwards = token.Operator is DateRangeOperator.Ago;
 
         var (startDate, endDate) = dateProcessor.GetStartAndEndOfRelativeDate(currentDate, token.Value, token.Range, goBackwards, token.Exact, token.Strict);
 
-        // DateOnly properties have no time part, so the range is compared on whole days
+        // DateOnly properties have no time part, so the range is compared on whole days;
+        // DateTimeOffset properties need DateTimeOffset bounds so Expression.GreaterThanOrEqual matches types.
         var isDateOnly = propertyOrField.Type.IsDateOnly();
-        object start = isDateOnly ? DateOnly.FromDateTime(startDate) : startDate;
-        object end = isDateOnly ? DateOnly.FromDateTime(endDate) : endDate;
+        var isDateTimeOffset = underlyingType == typeof(DateTimeOffset);
+        object start = isDateOnly
+            ? DateOnly.FromDateTime(startDate)
+            : isDateTimeOffset
+                ? (object)new DateTimeOffset(startDate)
+                : startDate;
+        object end = isDateOnly
+            ? DateOnly.FromDateTime(endDate)
+            : isDateTimeOffset
+                ? (object)new DateTimeOffset(endDate)
+                : endDate;
 
         Expression combinedExpression;
         if (!token.IsNegated)

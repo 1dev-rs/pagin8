@@ -24,11 +24,11 @@ public class SqlQueryBuilder(ITokenizationService tokenizationService, ISqlToken
 
         TrySkipQueryBuilding<T>(tokenizationResponse, result);
 
-        UpdateQueryMeta(result, tokenizationResponse);
-
-        BuildQueryFromTokens<T>(result, tokenizationResponse.Tokens, input.IgnorePaging);
-
-        WrapQueryAsJsonIfNeeded(input, result);
+        if (result.Builder is not null)
+        {
+            BuildQueryFromTokens<T>(result, tokenizationResponse.Tokens, input.IgnorePaging);
+            WrapQueryAsJsonIfNeeded(input, result);
+        }
 
         return result;
     }
@@ -52,11 +52,6 @@ public class SqlQueryBuilder(ITokenizationService tokenizationService, ISqlToken
         where T : class
     {
         TrySkipBuildWhenOnlyCountRequested<T>(tokenizationResponse, result);
-    }
-
-    private static void UpdateQueryMeta(QueryBuilderResult result, TokenizationResponse tokenizationResponse)
-    {
-        result.Meta = Meta.CreateWithSanitizedQuery(tokenizationResponse.SanitizedQuery);
     }
 
     private static void WrapQueryAsJsonIfNeeded(QueryInputParameters input, QueryBuilderResult result)

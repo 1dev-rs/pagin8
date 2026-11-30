@@ -17,8 +17,7 @@ public class SortTokenizationStrategy : ITokenizationStrategy
             throw new Pagin8Exception(Pagin8StatusCode.Pagin8_RootLevelOperation.Code);
         }
 
-        var sortSectionRegex = new Regex(@"sort\(([^)]+)\)");
-        var sortSectionMatch = sortSectionRegex.Match(query);
+        var sortSectionMatch = TokenHelper.SafeMatch(query, @"sort\(([^)]+)\)");
 
         if (!sortSectionMatch.Success)
         {
@@ -39,8 +38,8 @@ public class SortTokenizationStrategy : ITokenizationStrategy
 
     private static Token HandleSort(string expressions)
     {
-        var isPagingExpression = Regex.IsMatch(expressions, TokenHelper.SortExpressionPagingPattern);
-        var isPlainExpression = Regex.IsMatch(expressions, TokenHelper.SortExpressionPlainPattern);
+        var isPagingExpression = TokenHelper.SafeIsMatch(expressions, TokenHelper.SortExpressionPagingPattern);
+        var isPlainExpression = TokenHelper.SafeIsMatch(expressions, TokenHelper.SortExpressionPlainPattern);
 
         if (!isPlainExpression && !isPagingExpression)
         {
@@ -80,14 +79,14 @@ public class SortTokenizationStrategy : ITokenizationStrategy
             throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidSortKeyPosition.Code);
         }
 
-        var keyMatch = Regex.Match(keyOrder, TokenHelper.SortExpressionKeyPattern);
+        var keyMatch = TokenHelper.SafeMatch(keyOrder, TokenHelper.SortExpressionKeyPattern);
 
         if (!keyMatch.Success)
         {
             throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidSortKayPlaceholderFormat.Code);
         }
 
-        var matches = Regex.Matches(fieldsOrders, TokenHelper.SortExpressionPagingPattern);
+        var matches = TokenHelper.SafeMatches(fieldsOrders, TokenHelper.SortExpressionPagingPattern);
 
         var sortExpressions = new List<SortExpression>();
         foreach (Match match in matches)
@@ -107,7 +106,7 @@ public class SortTokenizationStrategy : ITokenizationStrategy
 
     private static List<SortExpression> ExtractPlainSortExpressions(string expressions)
     {
-        var matches = Regex.Matches(expressions, TokenHelper.SortExpressionPlainPattern);
+        var matches = TokenHelper.SafeMatches(expressions, TokenHelper.SortExpressionPlainPattern);
 
         var sortExpressions = new List<SortExpression>();
         foreach (Match match in matches)

@@ -19,7 +19,10 @@ public abstract class FilteredRepositoryBase<TResponse> : IFilteredRepository<TR
     protected abstract string ViewName { get; }
 
     /// <summary>
-    /// Optional default filter to apply (e.g., "isDeleted=eq.false").
+    /// Optional fallback default filter applied ONLY when the caller supplies no filter criteria
+    /// (for example, a default UI view filter such as <c>"status=eq.Open"</c>).
+    /// WARNING: Never use <see cref="DefaultFilter"/> as a security boundary (such as soft-delete
+    /// or tenant isolation) — any caller-supplied filter overrides <c>DefaultQuery</c>.
     /// </summary>
     protected virtual string? DefaultFilter => null;
 

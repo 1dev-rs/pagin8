@@ -27,7 +27,17 @@ internal readonly record struct TimeInterval(DateTime Start, DateTime End)
         foreach (var (format, end) in Formats)
         {
             if (DateTime.TryParseExact(value, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
-                return new TimeInterval(start, end(start));
+            {
+                try
+                {
+                    return new TimeInterval(start, end(start));
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code,
+                        $"Date value '{value}' is out of supported range.");
+                }
+            }
         }
 
         throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code,

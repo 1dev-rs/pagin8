@@ -124,7 +124,11 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
             metadata.Get(typeof(T)).Select(x => x.Name).ToList();
 
         EnsureMandatoryFieldsInSelectionList<T>(token);
-        var sel = string.Join(", ", token.Fields.Select(TryFormatColumnName));
+        var formattedSelectFields = token.Fields.Select(f =>
+            f == QueryConstants.SelectAsterisk
+                ? QueryConstants.SelectAsterisk
+                : TryFormatColumnName(GetColumnInfoOrThrow<T>(f, useTranslit: false).Name));
+        var sel = string.Join(", ", formattedSelectFields);
 
         result.Builder.Select($"{sel:raw}");
         result.Meta.RequestedFields = requestedFields;
@@ -165,7 +169,7 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
 
     public QueryBuilderResult Visit<T>(NestedFilterToken token, QueryBuilderResult result) where T : class
     {
-        var columnInfo = GetColumnInfo<T>(token.Field);
+        var columnInfo = GetColumnInfoOrThrow<T>(token.Field);
         var (processingType, _) = DetermineProcessingType(columnInfo.Type, token.Field);
 
         if (processingType == ProcessingType.JsonArray)
@@ -204,8 +208,11 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
     public QueryBuilderResult Visit<T>(DateRangeToken token, QueryBuilderResult result) where T : class
     {
         var (procType, innerType) = DetermineProcessingType(typeof(T), token.JsonPath);
+        var columnInfo = GetColumnInfoOrThrow(innerType, token.Field);
         var typeCode = GetTypeCodeForProperty(innerType, token.Field);
-        var columnInfo = GetColumnInfo(innerType, token.Field);
+        var underlyingType = Nullable.GetUnderlyingType(columnInfo.Type) ?? columnInfo.Type;
+        if (underlyingType != typeof(DateTime) && underlyingType != typeof(DateOnly) && underlyingType != typeof(DateTimeOffset))
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_UnsupportedComparison.Code, $"Date range operator is not supported for field '{token.Field}' of type {underlyingType.Name}.");
         var formattedName = TryFormatColumnName(columnInfo.Name);
         var leftHandSide = GetLeftHandSideExpression(procType, formattedName, token.JsonPath, typeCode);
 
@@ -235,7 +242,7 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
     public QueryBuilderResult Visit<T>(IsToken token, QueryBuilderResult result) where T : class
     {
         var (procType, innerType) = DetermineProcessingType(typeof(T), token.JsonPath);
-        var columnInfo = GetColumnInfo(innerType, token.Field);
+        var columnInfo = GetColumnInfoOrThrow(innerType, token.Field);
         var typeCode = GetTypeCodeForProperty(innerType, token.Field);
         var negation = token.IsNegated ? EngineDefaults.Config.Negation : "";
 
@@ -581,7 +588,7 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
         var values = raw
             .Trim('(', ')')
             .Split(',', StringSplitOptions.RemoveEmptyEntries)
-            .Select(v => v.Trim('\'', ' ').ToLower())  // Values already lowercased during formatting
+            .Select(v => v.Trim('\'', ' ').ToLowerInvariant())  // Values already lowercased during formatting
             .ToList();
 
         if (values.Count == 0)
@@ -675,6 +682,14 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
 
     private ColumnInfo GetColumnInfo(Type type, string field, bool useTranslit = true) => metadata.GetColumnInfo(type, field, useTranslit);
 
+    private ColumnInfo GetColumnInfoOrThrow<T>(string field, bool useTranslit = true) where T : class =>
+        metadata.GetColumnInfo<T>(field, useTranslit)
+        ?? throw new Pagin8Exception(Pagin8StatusCode.Pagin8_TokenFieldInvalid.Code, $"Field '{field}' does not exist on type '{typeof(T).Name}'.");
+
+    private ColumnInfo GetColumnInfoOrThrow(Type type, string field, bool useTranslit = true) =>
+        metadata.GetColumnInfo(type, field, useTranslit)
+        ?? throw new Pagin8Exception(Pagin8StatusCode.Pagin8_TokenFieldInvalid.Code, $"Field '{field}' does not exist on type '{type.Name}'.");
+
     private TypeCode GetTypeCodeForProperty<T>(string field) where T : class => metadata.GetTypeCodeForProperty<T>(field);
 
     private TypeCode GetTypeCodeForProperty(Type type, string field) => metadata.GetTypeCodeForProperty(type, field);
@@ -683,7 +698,7 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
 
     private DbComparison GenerateDatabaseComparison(Type type, ComparisonToken token)
     {
-        var columnInfo = GetColumnInfo(type, token.Field);
+        var columnInfo = GetColumnInfoOrThrow(type, token.Field);
         var typeCode = GetTypeCodeForProperty(type, token.Field);
 
         ComparisonValidator.EnsureTypeCodeOperatorValid(typeCode, token.Operator);
@@ -695,7 +710,7 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
 
     private DbComparison GenerateDatabaseComparison(Type type, InToken token)
     {
-        var columnInfo = GetColumnInfo(type, token.Field);
+        var columnInfo = GetColumnInfoOrThrow(type, token.Field);
         var typeCode = GetTypeCodeForProperty(type, token.Field);
 
         var values = token.Values.Trim('(', ')').Split(',', StringSplitOptions.RemoveEmptyEntries);
@@ -722,10 +737,12 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
                     stringBuilder.Append($"'{values[i]}'");
                     break;
                 case TypeCode.DateTime:
-                    stringBuilder.Append($"'{values[i]:yyyy-MM-dd HH:mm:ss.fffffff}'");
+                    stringBuilder.Append($"'{((DateTime)values[i]).ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}'");
                     break;
                 default:
-                    stringBuilder.Append(values[i]);
+                    stringBuilder.Append(values[i] is IFormattable formattable
+                        ? formattable.ToString(null, CultureInfo.InvariantCulture)
+                        : values[i]);
                     break;
             }
 
@@ -744,10 +761,10 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
         {
             TypeCode.String => MapComparisonToSqlServerString(comparison, value, isTranslit, isSort),
             TypeCode.DateTime => DateParser.TryParseExactLocalDate(value, out var date) ? date : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Invalid date format '{value}'. Expected yyyy-MM-dd or ISO-8601."),
-            TypeCode.Int16 => short.TryParse(value, out var shortValue) ? shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
-            TypeCode.Int32 => int.TryParse(value, out var intValue) ? intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
-            TypeCode.Int64 => long.TryParse(value, out var longValue) ? longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
-            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) ? doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
+            TypeCode.Int16 => short.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var shortValue) ? shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
+            TypeCode.Int32 => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue) ? intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
+            TypeCode.Int64 => long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue) ? longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
+            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) && double.IsFinite(doubleValue) ? doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
             // SQL Server has no boolean literal — use BIT (1/0) so the value is never formatted
             // as C# "True"/"False" by the dynamic/.ToString() path in InterpolatedSql.
             TypeCode.Boolean => bool.TryParse(value, out var boolValue) ? (boolValue ? 1 : 0) : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Boolean"),
@@ -761,7 +778,7 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
     {
         if (isSort) return value;
 
-        value = Transliteration.ToLowerBoldLatin(value);
+        value = Transliteration.ToLowerBoldLatin(value) ?? string.Empty;
 
         var formatFunc = GetComparisonOperatorSqlServerFormatMap(comparisonOperator);
 
@@ -802,12 +819,12 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
 
         return typeCode switch
         {
-            TypeCode.String => GetColumnInfo<T>(field, useTranslit: false).SkipCursorTransliteration ? value : Transliteration.CyrlToLatin(value),
-            TypeCode.DateTime => DateTime.TryParse(value, out var date) ? (DateTime?)date : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as DateTime"),
-            TypeCode.Int16 => short.TryParse(value, out var shortValue) ? (short?)shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
-            TypeCode.Int32 => int.TryParse(value, out var intValue) ? (int?)intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
-            TypeCode.Int64 => long.TryParse(value, out var longValue) ? (long?)longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
-            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) ? (double?)doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
+            TypeCode.String => GetColumnInfoOrThrow<T>(field, useTranslit: false).SkipCursorTransliteration ? value : Transliteration.CyrlToLatin(value),
+            TypeCode.DateTime => DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var date) ? (DateTime?)date : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as DateTime"),
+            TypeCode.Int16 => short.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var shortValue) ? (short?)shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
+            TypeCode.Int32 => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue) ? (int?)intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
+            TypeCode.Int64 => long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue) ? (long?)longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
+            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) && double.IsFinite(doubleValue) ? (double?)doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
             TypeCode.Boolean => bool.TryParse(value, out var boolValue) ? (int?)(boolValue ? 1 : 0) : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Boolean"),
             TypeCode.Char => char.TryParse(value, out var charValue) ? Transliteration.ToBoldLatin(charValue.ToString()) : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Char"),
             TypeCode.Decimal => decimal.TryParse(value, CultureInfo.InvariantCulture, out var decimalValue) ? (decimal?)decimalValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Decimal"),
@@ -845,36 +862,36 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
         }
     }
 
+    private static readonly HashSet<string> SqlServerReservedWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "AUTHORIZATION", "BACKUP", "BEGIN",
+        "BETWEEN", "BREAK", "BROWSE", "BULK", "BY", "CASCADE", "CASE", "CHECK", "CHECKPOINT",
+        "CLOSE", "CLUSTERED", "COALESCE", "COLLATE", "COLUMN", "COMMIT", "COMPUTE", "CONSTRAINT",
+        "CONTAINS", "CONTAINSTABLE", "CONTINUE", "CONVERT", "CREATE", "CROSS", "CURRENT",
+        "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "CURSOR", "DATABASE",
+        "DBCC", "DEALLOCATE", "DECLARE", "DEFAULT", "DELETE", "DENY", "DESC", "DISK", "DISTINCT",
+        "DISTRIBUTED", "DOUBLE", "DROP", "DUMP", "ELSE", "END", "ERRLVL", "ESCAPE", "EXCEPT",
+        "EXEC", "EXECUTE", "EXISTS", "EXIT", "EXTERNAL", "FETCH", "FILE", "FILLFACTOR", "FOR",
+        "FOREIGN", "FREETEXT", "FREETEXTTABLE", "FROM", "FULL", "FUNCTION", "GOTO", "GRANT",
+        "GROUP", "HAVING", "HOLDLOCK", "IDENTITY", "IDENTITYCOL", "IDENTITY_INSERT", "IF", "IN",
+        "INDEX", "INNER", "INSERT", "INTERSECT", "INTO", "IS", "JOIN", "KEY", "KILL", "LEFT",
+        "LIKE", "LINENO", "LOAD", "MERGE", "NATIONAL", "NOCHECK", "NONCLUSTERED", "NOT", "NULL",
+        "NULLIF", "OF", "OFF", "OFFSETS", "ON", "OPEN", "OPENDATASOURCE", "OPENQUERY",
+        "OPENROWSET", "OPENXML", "OPTION", "OR", "ORDER", "OUTER", "OVER", "PERCENT", "PIVOT",
+        "PLAN", "PRECISION", "PRIMARY", "PRINT", "PROC", "PROCEDURE", "PUBLIC", "RAISERROR",
+        "READ", "READTEXT", "RECONFIGURE", "REFERENCES", "REPLICATION", "RESTORE", "RESTRICT",
+        "RETURN", "REVERT", "REVOKE", "RIGHT", "ROLLBACK", "ROWCOUNT", "ROWGUIDCOL", "RULE",
+        "SAVE", "SCHEMA", "SECURITYAUDIT", "SELECT", "SEMANTICKEYPHRASETABLE",
+        "SEMANTICSIMILARITYDETAILSTABLE", "SEMANTICSIMILARITYTABLE", "SESSION_USER", "SET",
+        "SETUSER", "SHUTDOWN", "SOME", "STATISTICS", "TABLE", "TABLESAMPLE", "TEXTSIZE", "THEN",
+        "TO", "TOP", "TRAN", "TRANSACTION", "TRIGGER", "TRUNCATE", "TRY_CONVERT", "TSEQUAL",
+        "UNION", "UNIQUE", "UNPIVOT", "UPDATE", "UPDATETEXT", "USE", "USER", "VALUES", "VARYING",
+        "VIEW", "WAITFOR", "WHEN", "WHERE", "WHILE", "WITH", "WITHIN", "WRITETEXT"
+    };
+
     private static string TryFormatColumnName(string columnName)
     {
-        var reservedWords = new HashSet<string>
-        {
-            "ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "AUTHORIZATION", "BACKUP", "BEGIN",
-            "BETWEEN", "BREAK", "BROWSE", "BULK", "BY", "CASCADE", "CASE", "CHECK", "CHECKPOINT",
-            "CLOSE", "CLUSTERED", "COALESCE", "COLLATE", "COLUMN", "COMMIT", "COMPUTE", "CONSTRAINT",
-            "CONTAINS", "CONTAINSTABLE", "CONTINUE", "CONVERT", "CREATE", "CROSS", "CURRENT",
-            "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "CURSOR", "DATABASE",
-            "DBCC", "DEALLOCATE", "DECLARE", "DEFAULT", "DELETE", "DENY", "DESC", "DISK", "DISTINCT",
-            "DISTRIBUTED", "DOUBLE", "DROP", "DUMP", "ELSE", "END", "ERRLVL", "ESCAPE", "EXCEPT",
-            "EXEC", "EXECUTE", "EXISTS", "EXIT", "EXTERNAL", "FETCH", "FILE", "FILLFACTOR", "FOR",
-            "FOREIGN", "FREETEXT", "FREETEXTTABLE", "FROM", "FULL", "FUNCTION", "GOTO", "GRANT",
-            "GROUP", "HAVING", "HOLDLOCK", "IDENTITY", "IDENTITYCOL", "IDENTITY_INSERT", "IF", "IN",
-            "INDEX", "INNER", "INSERT", "INTERSECT", "INTO", "IS", "JOIN", "KEY", "KILL", "LEFT",
-            "LIKE", "LINENO", "LOAD", "MERGE", "NATIONAL", "NOCHECK", "NONCLUSTERED", "NOT", "NULL",
-            "NULLIF", "OF", "OFF", "OFFSETS", "ON", "OPEN", "OPENDATASOURCE", "OPENQUERY",
-            "OPENROWSET", "OPENXML", "OPTION", "OR", "ORDER", "OUTER", "OVER", "PERCENT", "PIVOT",
-            "PLAN", "PRECISION", "PRIMARY", "PRINT", "PROC", "PROCEDURE", "PUBLIC", "RAISERROR",
-            "READ", "READTEXT", "RECONFIGURE", "REFERENCES", "REPLICATION", "RESTORE", "RESTRICT",
-            "RETURN", "REVERT", "REVOKE", "RIGHT", "ROLLBACK", "ROWCOUNT", "ROWGUIDCOL", "RULE",
-            "SAVE", "SCHEMA", "SECURITYAUDIT", "SELECT", "SEMANTICKEYPHRASETABLE",
-            "SEMANTICSIMILARITYDETAILSTABLE", "SEMANTICSIMILARITYTABLE", "SESSION_USER", "SET",
-            "SETUSER", "SHUTDOWN", "SOME", "STATISTICS", "TABLE", "TABLESAMPLE", "TEXTSIZE", "THEN",
-            "TO", "TOP", "TRAN", "TRANSACTION", "TRIGGER", "TRUNCATE", "TRY_CONVERT", "TSEQUAL",
-            "UNION", "UNIQUE", "UNPIVOT", "UPDATE", "UPDATETEXT", "USE", "USER", "VALUES", "VARYING",
-            "VIEW", "WAITFOR", "WHEN", "WHERE", "WHILE", "WITH", "WITHIN", "WRITETEXT"
-        };
-
-        return reservedWords.Contains(columnName.ToUpper()) ? $"[{columnName.PascalToCamelCase()}]" : columnName.PascalToCamelCase();
+        return SqlServerReservedWords.Contains(columnName) ? $"[{columnName.PascalToCamelCase()}]" : columnName.PascalToCamelCase();
     }
 
     private static Type GetArrayElementTypeOrThrow<T>(string fieldName, out Type propertyType)
@@ -942,9 +959,9 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
         FormattableString filterSql = token.Operator switch
         {
             ArrayOperator.Include when isDatabaseFieldArray =>
-                $"(SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM STRING_SPLIT(CAST({field:raw} AS NVARCHAR(MAX)), ',') WHERE value = CAST(v.val AS NVARCHAR))) = (SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val))",
+                $"(SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM STRING_SPLIT(CAST({field:raw} AS NVARCHAR(MAX)), ',') WHERE value = CAST(v.val AS NVARCHAR(MAX)))) = (SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val))",
             ArrayOperator.Exclude when isDatabaseFieldArray =>
-                $"NOT EXISTS(SELECT 1 FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM STRING_SPLIT(CAST({field:raw} AS NVARCHAR(MAX)), ',') WHERE value = CAST(v.val AS NVARCHAR)))",
+                $"NOT EXISTS(SELECT 1 FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM STRING_SPLIT(CAST({field:raw} AS NVARCHAR(MAX)), ',') WHERE value = CAST(v.val AS NVARCHAR(MAX))))",
 
             ArrayOperator.Include =>
                 $"{field:raw} IN ({valueList})",
@@ -1003,9 +1020,9 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
         FormattableString filterSql = token.Operator switch
         {
             ArrayOperator.Include =>
-                $"(SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM OPENJSON({col:raw}) AS x WHERE JSON_VALUE(x.value, '$.{jsonField:raw}') = CAST(v.val AS NVARCHAR))) = (SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val))",
+                $"(SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM OPENJSON({col:raw}) AS x WHERE JSON_VALUE(x.value, '$.{jsonField:raw}') = CAST(v.val AS NVARCHAR(MAX)))) = (SELECT COUNT(*) FROM (VALUES {valueRows}) AS v(val))",
             ArrayOperator.Exclude =>
-                $"(NOT EXISTS(SELECT 1 FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM OPENJSON({col:raw}) AS x WHERE JSON_VALUE(x.value, '$.{jsonField:raw}') = CAST(v.val AS NVARCHAR))) OR (SELECT COUNT(*) FROM OPENJSON({col:raw})) = 0)",
+                $"(NOT EXISTS(SELECT 1 FROM (VALUES {valueRows}) AS v(val) WHERE EXISTS(SELECT 1 FROM OPENJSON({col:raw}) AS x WHERE JSON_VALUE(x.value, '$.{jsonField:raw}') = CAST(v.val AS NVARCHAR(MAX)))) OR (SELECT COUNT(*) FROM OPENJSON({col:raw})) = 0)",
             _ => throw new NotSupportedException($"Unsupported array operator: {token.Operator}")
         };
 
@@ -1075,8 +1092,19 @@ public class SqlServerTokenVisitor(IPagin8MetadataProvider metadata, IDateProces
     private static (ProcessingType, Type) DetermineProcessingType(Type type, string? jsonPath)
     {
         var isJson = !string.IsNullOrEmpty(jsonPath);
-        var isJsonArray = isJson && typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string);
-        var innerType = isJsonArray ? type.GetGenericArguments()[0] : type;
+        var isJsonArray = isJson && typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string) && !typeof(IDictionary).IsAssignableFrom(type);
+        var innerType = type;
+        if (isJsonArray)
+        {
+            if (type.IsArray)
+                innerType = type.GetElementType()!;
+            else if (type.IsGenericType)
+                innerType = type.GetGenericArguments()[0];
+            else
+                innerType = type.GetInterfaces()
+                    .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                    ?.GetGenericArguments()[0] ?? type;
+        }
 
         return (isJsonArray ? ProcessingType.JsonArray : isJson ? ProcessingType.Json : ProcessingType.Regular, innerType);
     }

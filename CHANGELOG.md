@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.8.1-alpha] - 2026-11-30
+
+### Fixed
+
+- **Decimal `in` / `not.in` under comma-decimal locales (`sr-Latn-RS`, etc.):** `JoinInArray` in PostgreSQL and SQL Server visitors formatted numeric values with `CurrentCulture`, turning `amount=in.(5.11,5200)` into `amount IN (5,11,5200)` (matching `5.00` and `11.00`) and `amount=not.in.(40902.63,31100)` into `amount NOT IN (40902,63,31100)` (failing to exclude `40902.63`). All numeric and date `IN` values are now formatted with `CultureInfo.InvariantCulture`, and non-finite `double` values (`NaN`, `Infinity`) are rejected with `Pagin8Exception`.
+- **Encoded `&` and `=` inside filter values (`%26`, `%3D`) and `SanitizedQuery` round-trip:** level-1 tokenization now splits on raw `&` before URL-decoding each part, so `%26` / `%3D` stay inside the value (preventing value truncation and filter/paging injection), literal `(` in values such as `name=cs.(abc` works without swallowing `&paging=`, and `RevertToQueryString` re-encodes `%`, `&`, and `+` in values and comments so `Meta.SanitizedQuery` round-trips cleanly.
+- **Empty and malformed inputs now throw `Pagin8Exception` instead of crashing (HTTP 500):** empty comparison values (`code=cs.`), empty groups (`and=()`, `or=( )`) and empty `.with=()`, unbalanced parentheses inside groups/paging/nested filters, duplicate `paging=` / `select=` parameters, `DateRange` integer overflow and non-ASCII digits (`ago.99999999999d`, `ago.٣d`), `DateRange` on non-date columns (preserving `DateTime`, `DateOnly`, and `DateTimeOffset` on SQL and LINQ), `[CompareTime]` on `9999-12-31`, invalid LINQ enum values, C# array properties (`Child[]`) in `NestedFilterToken`, and unknown fields under permissive custom validators (`GetColumnInfoOrThrow`).
+- **Defense-in-depth on `select=`:** field names are whitelisted (`^\w+$|^\*$`) at tokenization (trailing commas tolerated) and resolved through metadata in both SQL visitors so permissive custom `IContextValidator` implementations cannot pass raw SQL expressions into `SELECT`.
+- **Cursor `DateTime` parsing:** keyset cursor dates are now parsed with `CultureInfo.InvariantCulture` and `DateTimeStyles.RoundtripKind` across PostgreSQL, SQL Server, and DuckDB, preserving UTC (`Z`) kind and preventing local-offset shifts.
+- **`DateProcessor` week range on the first day of the week (e.g. Monday in `sr-Latn-RS`):** `for.0w` no longer fails with `Pagin8_InvalidDateRange` (`start > end`) and `for.Nw` no longer ends 7 days early.
+- **PostgreSQL JSON filters:** `Int64`/`UInt32` now cast to `::bigint`, `UInt64` to `::numeric`, and `Double`/`Single` to `::double precision` (instead of 32-bit `::int`); negated JSON `ComparisonToken` now checks the JSON expression for `NULL` rather than a bare top-level column name.
+- **DuckDB `GetAggregatesAsync` & timeout safety:** `SUM(INTEGER)` / `SUM(BIGINT)` returning `BigInteger` (`HUGEINT`) no longer throws `InvalidCastException` in `FilterProvider.GetAggregatesAsync`; DuckDB timeout timer callback catches exceptions around `_inner.Cancel()` to prevent ThreadPool crashes on disposal races.
+- **Count-only queries with `DefaultQuery`:** `paging=(count.true)` now retains fallback `DefaultQuery` filters when the caller supplies no filters, and `SqlQueryBuilder` skips token SQL emission when `Builder` is null (removing the redundant `UpdateQueryMeta` overwrite).
+- **Hardening & minor fixes:** 100 ms regex `MatchTimeout` across all tokenization strategies, `ServiceConfiguration.MaxQueryLength` (default 64 KB), `Pagin8Runtime.IsInitialized`, static `OrdinalIgnoreCase` reserved-word sets in `TryFormatColumnName` (fixes `limit` quoting under `tr-TR`), SQL Server `ToLowerInvariant()` in `GenerateInQuery` and `NVARCHAR(MAX)` in array casts, `ArrayTokenizationStrategy` `jsonPath` pattern fix, `Tokenizer` `jsonPath` double-decode fix, warning log when filtering/sorting on `[JsonIgnore]` properties, and updated XML docs for `DefaultFilter` and `viewName`.
+
+### Tests
+
+- `Security/SecurityBaselineTests` (`Category=Security`): 30 permanent SQL-injection and boundary baseline tests.
+- `Characterization/SqlEmissionCharacterizationTests` (`Category=Characterization`): 45 baseline SQL/parameter locks across PostgreSQL, SQL Server, and DuckDB.
+- `IntegrationTests/EncodedDelimiterInValueTests` and graduated Phase 1 regression suites (`Category=Regression`, `Phase=1.8.1`) across `TokenizerFindingsTests`, `SqlEmissionFindingsTests`, `AccessFindingsTests`, and `RuntimeFindingsTests` (including DuckDB end-to-end reproduction of decimal `in`/`not.in` under `sr-Latn-RS`).
+
 ## [1.8.0-alpha] - 2026-11-26
 
 ### Added

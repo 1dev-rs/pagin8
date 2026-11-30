@@ -11,22 +11,52 @@ public class Tokenizer : ITokenizer
     {
         if (string.IsNullOrEmpty(query)) return [];
 
+        var delimiters = TokenHelper.TakeDelimiter(nestingLevel);
+        string[] queryParts;
+
         if (nestingLevel == 1)
         {
-            query = TokenHelper.Normalize(query);
+            query = TokenHelper.StripQueryPrefix(query);
+            // At level 1, raw '&' is always a top-level separator (literal '&' arrives encoded as %26;
+            // nested structures use ','), so plain splitting preserves literal '(' in values like `name=cs.(abc`
+            // without swallowing subsequent parameters like `&paging=(limit.10)`.
+            queryParts = query.Split(delimiters, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(TokenHelper.DecodePart)
+                .ToArray();
+        }
+        else
+        {
+            queryParts = TokenHelper.SplitAtDelimiters(query, delimiters)
+                .Where(x => !string.IsNullOrEmpty(x))
+                .ToArray();
         }
 
-        var delimiters = TokenHelper.TakeDelimiter(nestingLevel);
-        var queryParts = TokenHelper.SplitAtDelimiters(query, delimiters).Where(x=> !string.IsNullOrEmpty(x)).ToArray();
         return TokenizeQueryParts(nestingLevel, queryParts);
     }
 
     public List<Token> Tokenize(string query, string jsonPath, int nestingLevel = 1)
     {
-        query = TokenHelper.Normalize(query);
+        if (string.IsNullOrEmpty(query)) return [];
 
         var delimiters = TokenHelper.TakeDelimiter(nestingLevel);
-        var queryParts = TokenHelper.SplitAtDelimiters(query, delimiters);
+        IEnumerable<string> queryParts;
+
+        if (nestingLevel == 1)
+        {
+            query = TokenHelper.StripQueryPrefix(query);
+            // At level 1, raw '&' is always a top-level separator (literal '&' arrives encoded as %26;
+            // nested structures use ','), so plain splitting preserves literal '(' in values like `name=cs.(abc`
+            // without swallowing subsequent parameters like `&paging=(limit.10)`.
+            queryParts = query.Split(delimiters, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(TokenHelper.DecodePart)
+                .ToArray();
+        }
+        else
+        {
+            queryParts = TokenHelper.SplitAtDelimiters(query, delimiters)
+                .Where(x => !string.IsNullOrEmpty(x))
+                .ToArray();
+        }
 
         return TokenizeJsonQueryParts(nestingLevel, jsonPath, queryParts);
     }

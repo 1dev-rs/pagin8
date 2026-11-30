@@ -18,7 +18,7 @@ public class NestedFilterTokenizationStrategy(ITokenizer tokenizer) : ITokenizat
             ? TokenHelper.NestedFilterPattern
             : TokenHelper.NestedNestedFilterPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code);
 
         var field = match.Groups["field"].Value;
@@ -27,6 +27,8 @@ public class NestedFilterTokenizationStrategy(ITokenizer tokenizer) : ITokenizat
         var innerNesting = nestingLevel + 1;
 
         var innerTokens = tokenizer.Tokenize(conditions, innerNesting);
+        if (innerTokens.Count == 0)
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, "Nested filter requires at least one condition.");
         TokenValidator.ValidateOnlyFilterTokens(innerTokens);
 
         foreach (var innerToken in innerTokens)

@@ -22,7 +22,7 @@ public static class QueryBuilderHelper
     {
         if (isSort) return value;
 
-        value = Transliteration.ToLowerBoldLatin(value);
+        value = Transliteration.ToLowerBoldLatin(value) ?? string.Empty;
 
         var formatFunc = GetComparisonOperatorNpgSqlFormatMap(comparisonOperator);
 

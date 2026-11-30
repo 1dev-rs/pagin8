@@ -24,6 +24,8 @@ public class TokenizationService(
     {
         var tokens = tokenizer.Tokenize(input.QueryString);
 
+        ValidateNoDuplicateSingletons(tokens);
+
         var ret = contextValidator.ValidateFilterableTokenFields<T>(tokens);
         if (validateContext && !ret)
         {
@@ -166,6 +168,15 @@ public class TokenizationService(
         return CompareAndMergeTokens(tokens, defaultTokens);
     }
 
+    private static void ValidateNoDuplicateSingletons(List<Token> tokens)
+    {
+        if (tokens.OfType<PagingToken>().Count() > 1)
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidPaging.Code, "Multiple paging parameters are not allowed.");
+
+        if (tokens.OfType<SelectToken>().Count() > 1)
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidSelect.Code, "Multiple select parameters are not allowed.");
+    }
+
     private static List<Token> CompareAndMergeTokens(List<Token> tokens, List<Token> defaultTokens)
     {
         //var hasOnlyMetaIncludeToken = tokens.Count == 1 && tokens.First() is MetaIncludeToken;
@@ -174,7 +185,14 @@ public class TokenizationService(
 
         if (hasOnlyPagingCountToken)
         {
-            return tokens;
+            var countDefaultFilters = GetTokensByType<FilterToken>(defaultTokens);
+            if (countDefaultFilters.Count == 0)
+                return tokens;
+
+            var countTokens = new List<Token>(countDefaultFilters.Count + 1);
+            countTokens.AddRange(countDefaultFilters);
+            countTokens.AddRange(tokens);
+            return countTokens;
         }
 
         var userSelectTokens = GetTokensByType<SelectToken>(tokens);

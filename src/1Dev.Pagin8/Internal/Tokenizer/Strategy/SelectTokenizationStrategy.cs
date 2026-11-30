@@ -1,4 +1,5 @@
-﻿using _1Dev.Pagin8.Internal.Exceptions.Base;
+﻿using System.Text.RegularExpressions;
+using _1Dev.Pagin8.Internal.Exceptions.Base;
 using _1Dev.Pagin8.Internal.Exceptions.StatusCodes;
 using _1Dev.Pagin8.Internal.Helpers;
 using _1Dev.Pagin8.Internal.Tokenizer.Tokens;
@@ -7,6 +8,8 @@ namespace _1Dev.Pagin8.Internal.Tokenizer.Strategy;
 
 public class SelectTokenizationStrategy : ITokenizationStrategy
 {
+    private static readonly Regex ValidSelectFieldPattern = new(@"^(?:\w+|\*)$", RegexOptions.Compiled, TokenHelper.RegexTimeout);
+
     public List<Token> Tokenize(string query, int nestingLevel = 1)
     {
         if (nestingLevel > 1)
@@ -21,7 +24,12 @@ public class SelectTokenizationStrategy : ITokenizationStrategy
             throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidSelect.Code);
         }
 
-        var selectFields = selectParts[1].Split(',').Select(x => x.Trim()).ToList();
+        var selectFields = selectParts[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+
+        if (selectFields.Count == 0 || selectFields.Any(f => !ValidSelectFieldPattern.IsMatch(f)))
+        {
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidSelect.Code, "Invalid field name in select clause.");
+        }
 
         var selectToken = new SelectToken(selectFields);
 

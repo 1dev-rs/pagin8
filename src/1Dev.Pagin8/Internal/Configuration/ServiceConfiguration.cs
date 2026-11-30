@@ -9,6 +9,12 @@ public record ServiceConfiguration
 
     public int MaxRelativeDateYears { get; set; } = 20;
 
+    /// <summary>
+    /// Maximum allowed length of a raw query string (in characters). Defaults to 65536 (64 KB).
+    /// Set to 0 or negative to disable the check.
+    /// </summary>
+    public int MaxQueryLength { get; set; } = 65_536;
+
     public bool IgnoreUnknownSelectFields { get; set; }
 
     // Postgres only. Off by default — do not flip this for an existing consumer without checking

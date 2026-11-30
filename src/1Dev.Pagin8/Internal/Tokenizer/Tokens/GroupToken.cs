@@ -1,4 +1,5 @@
 ﻿using System.Text;
+using _1Dev.Pagin8.Internal.Helpers;
 using _1Dev.Pagin8.Internal.Tokenizer.Contracts;
 using _1Dev.Pagin8.Internal.Tokenizer.Operators;
 using Pagin8.Internal.Configuration;
@@ -41,7 +42,7 @@ public class GroupToken : FilterToken, INegationAware
 
         if (!string.IsNullOrWhiteSpace(Comment))
         {
-            sb.Append('^').Append(Comment);
+            sb.Append('^').Append(TokenHelper.EncodeValue(Comment));
         }
 
         return sb.ToString();

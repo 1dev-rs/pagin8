@@ -18,7 +18,7 @@ public class ComparisonTokenizationStrategy : ITokenizationStrategy
             ? TokenHelper.ComparisonPattern
             : TokenHelper.NestedComparisonPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
 
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code);
 
@@ -26,6 +26,8 @@ public class ComparisonTokenizationStrategy : ITokenizationStrategy
         var @operator = match.Groups["operator"].Value;
         var rawValue = match.Groups["val"].Value;
         var value = TokenHelper.NormalizeValue(rawValue);
+        if (string.IsNullOrEmpty(value))
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, "Comparison value cannot be empty.");
         var isNegated = !string.IsNullOrEmpty(match.Groups["negation"].Value);
         var comment = match.Groups["comment"].Success
             ? match.Groups["comment"].Value.Trim()
@@ -44,7 +46,7 @@ public class ComparisonTokenizationStrategy : ITokenizationStrategy
             ? TokenHelper.ComparisonPattern
             : TokenHelper.NestedComparisonPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
 
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code);
 
@@ -52,6 +54,8 @@ public class ComparisonTokenizationStrategy : ITokenizationStrategy
         var @operator = match.Groups["operator"].Value;
         var rawValue = match.Groups["val"].Value;
         var value = TokenHelper.NormalizeValue(rawValue);
+        if (string.IsNullOrEmpty(value))
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, "Comparison value cannot be empty.");
         var isNegated = !string.IsNullOrEmpty(match.Groups["negation"].Value);
         var comment = match.Groups["comment"].Success
             ? match.Groups["comment"].Value.Trim()

@@ -41,7 +41,7 @@ public class SortToken(List<SortExpression> sortExpressions) : Token
         {
             null => QueryConstants.NullPlaceholder,
             "" => QueryConstants.EmptyPlaceholder,
-            _ => lastValue
+            _ => TokenHelper.EncodeValue(lastValue)
         };
     }
 

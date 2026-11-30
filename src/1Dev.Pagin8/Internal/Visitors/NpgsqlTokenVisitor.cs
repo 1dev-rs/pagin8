@@ -52,7 +52,7 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
         var leftHandSide = GetLeftHandSideExpression(procType, comparison.Column, token.JsonPath, typeCode);
 
         var query = BuildQuery(leftHandSide, typeCode, token, isText, comparison);
-        TryHandleNullColumns(comparison.Column, token, ref query);
+        TryHandleNullColumns(leftHandSide, token, ref query);
         result.Builder += query;
 
         return result;
@@ -127,7 +127,11 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
             metadata.Get(typeof(T)).Select(x => x.Name).ToList();
 
         EnsureMandatoryFieldsInSelectionList<T>(token);
-        var sel = string.Join(", ", token.Fields.Select(TryFormatColumnName));
+        var formattedSelectFields = token.Fields.Select(f =>
+            f == QueryConstants.SelectAsterisk
+                ? QueryConstants.SelectAsterisk
+                : TryFormatColumnName(GetColumnInfoOrThrow<T>(f, useTranslit: false).Name));
+        var sel = string.Join(", ", formattedSelectFields);
 
         result.Builder.Select($"{sel:raw}");
         result.Meta.RequestedFields = requestedFields;
@@ -161,7 +165,7 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
 
     public QueryBuilderResult Visit<T>(NestedFilterToken token, QueryBuilderResult result) where T : class
     {
-        var columnInfo = GetColumnInfo<T>(token.Field);
+        var columnInfo = GetColumnInfoOrThrow<T>(token.Field);
         var (processingType, _) = DetermineProcessingType(columnInfo.Type, token.Field);
 
         if (processingType == ProcessingType.JsonArray)
@@ -201,8 +205,11 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
     public QueryBuilderResult Visit<T>(DateRangeToken token, QueryBuilderResult result) where T : class
     {
         var (procType, innerType) = DetermineProcessingType(typeof(T), token.JsonPath);
+        var columnInfo = GetColumnInfoOrThrow(innerType, token.Field);
         var typeCode = GetTypeCodeForProperty(innerType, token.Field);
-        var columnInfo = GetColumnInfo(innerType, token.Field);
+        var underlyingType = Nullable.GetUnderlyingType(columnInfo.Type) ?? columnInfo.Type;
+        if (underlyingType != typeof(DateTime) && underlyingType != typeof(DateOnly) && underlyingType != typeof(DateTimeOffset))
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_UnsupportedComparison.Code, $"Date range operator is not supported for field '{token.Field}' of type {underlyingType.Name}.");
         var formattedName = TryFormatColumnName(columnInfo.Name);
         var leftHandSide = GetLeftHandSideExpression(procType, formattedName, token.JsonPath, typeCode);
 
@@ -232,7 +239,7 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
     public QueryBuilderResult Visit<T>(IsToken token, QueryBuilderResult result) where T : class
     {
         var (procType, innerType) = DetermineProcessingType(typeof(T), token.JsonPath);
-        var columnInfo = GetColumnInfo(innerType, token.Field);
+        var columnInfo = GetColumnInfoOrThrow(innerType, token.Field);
         var typeCode = GetTypeCodeForProperty(innerType, token.Field);
         var negation = token.IsNegated ? EngineDefaults.Config.Negation : "";
 
@@ -661,6 +668,14 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
 
     private ColumnInfo GetColumnInfo(Type type, string field, bool useTranslit = true) => metadata.GetColumnInfo(type, field, useTranslit);
 
+    private ColumnInfo GetColumnInfoOrThrow<T>(string field, bool useTranslit = true) where T : class =>
+        metadata.GetColumnInfo<T>(field, useTranslit)
+        ?? throw new Pagin8Exception(Pagin8StatusCode.Pagin8_TokenFieldInvalid.Code, $"Field '{field}' does not exist on type '{typeof(T).Name}'.");
+
+    private ColumnInfo GetColumnInfoOrThrow(Type type, string field, bool useTranslit = true) =>
+        metadata.GetColumnInfo(type, field, useTranslit)
+        ?? throw new Pagin8Exception(Pagin8StatusCode.Pagin8_TokenFieldInvalid.Code, $"Field '{field}' does not exist on type '{type.Name}'.");
+
     private TypeCode GetTypeCodeForProperty<T>(string field) where T : class => metadata.GetTypeCodeForProperty<T>(field);
 
     private TypeCode GetTypeCodeForProperty(Type type, string field) => metadata.GetTypeCodeForProperty(type, field);
@@ -669,7 +684,7 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
 
     private DbComparison GenerateDatabaseComparison(Type type, ComparisonToken token)
     {
-        var columnInfo = GetColumnInfo(type, token.Field);
+        var columnInfo = GetColumnInfoOrThrow(type, token.Field);
         var typeCode = GetTypeCodeForProperty(type, token.Field);
 
         ComparisonValidator.EnsureTypeCodeOperatorValid(typeCode, token.Operator);
@@ -681,7 +696,7 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
 
     private DbComparison GenerateDatabaseComparison(Type type, InToken token)
     {
-        var columnInfo = GetColumnInfo(type, token.Field);
+        var columnInfo = GetColumnInfoOrThrow(type, token.Field);
         var typeCode = GetTypeCodeForProperty(type, token.Field);
 
         var values = token.Values.Trim('(', ')').Split(',', StringSplitOptions.RemoveEmptyEntries);
@@ -710,10 +725,12 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
                     stringBuilder.Append($"'{values[i]}'");
                     break;
                 case TypeCode.DateTime:
-                    stringBuilder.Append($"'{values[i]:yyyy-MM-dd HH:mm:ss.fffffff}'");
+                    stringBuilder.Append($"'{((DateTime)values[i]).ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}'");
                     break;
                 default:
-                    stringBuilder.Append(values[i]);
+                    stringBuilder.Append(values[i] is IFormattable formattable
+                        ? formattable.ToString(null, CultureInfo.InvariantCulture)
+                        : values[i]);
                     break;
             }
 
@@ -732,10 +749,10 @@ public class NpgsqlTokenVisitor(IPagin8MetadataProvider metadata, IDateProcessor
         {
             TypeCode.String => QueryBuilderHelper.MapComparisonToNpgsqlString(comparison, value, isTranslit, isSort),
             TypeCode.DateTime => DateParser.TryParseExactLocalDate(value, out var date)? date : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Invalid date format '{value}'. Expected yyyy-MM-dd or ISO-8601."),
-            TypeCode.Int16 => short.TryParse(value, out var shortValue) ? shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
-            TypeCode.Int32 => int.TryParse(value, out var intValue) ? intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
-            TypeCode.Int64 => long.TryParse(value, out var longValue) ? longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
-            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) ? doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
+            TypeCode.Int16 => short.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var shortValue) ? shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
+            TypeCode.Int32 => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue) ? intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
+            TypeCode.Int64 => long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue) ? longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
+            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) && double.IsFinite(doubleValue) ? doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
             TypeCode.Boolean => bool.TryParse(value, out var boolValue) ? boolValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Boolean"),
             TypeCode.Char => char.TryParse(value, out var charValue) ? Transliteration.ToLowerBoldLatin(charValue.ToString()) : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Char"),
             TypeCode.Decimal => decimal.TryParse(value, CultureInfo.InvariantCulture, out var decimalValue) ? decimalValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Decimal"),
@@ -757,12 +774,12 @@ private dynamic? FormatColumnValue<T>(string field, string? value) where T : cla
 
         return typeCode switch
         {
-            TypeCode.String => GetColumnInfo<T>(field, useTranslit: false).SkipCursorTransliteration ? value : Transliteration.CyrlToLatin(value),
-            TypeCode.DateTime => DateTime.TryParse(value, out var date) ? (DateTime?)date : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as DateTime"),
-            TypeCode.Int16 => short.TryParse(value, out var shortValue) ? (short?)shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
-            TypeCode.Int32 => int.TryParse(value, out var intValue) ? (int?)intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
-            TypeCode.Int64 => long.TryParse(value, out var longValue) ? (long?)longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
-            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) ? (double?)doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
+            TypeCode.String => GetColumnInfoOrThrow<T>(field, useTranslit: false).SkipCursorTransliteration ? value : Transliteration.CyrlToLatin(value),
+            TypeCode.DateTime => DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var date) ? (DateTime?)date : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as DateTime"),
+            TypeCode.Int16 => short.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var shortValue) ? (short?)shortValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int16"),
+            TypeCode.Int32 => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue) ? (int?)intValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int32"),
+            TypeCode.Int64 => long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue) ? (long?)longValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Int64"),
+            TypeCode.Double => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) && double.IsFinite(doubleValue) ? (double?)doubleValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Double"),
             TypeCode.Boolean => bool.TryParse(value, out var boolValue) ? (bool?)boolValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Boolean"),
             TypeCode.Char => char.TryParse(value, out var charValue) ? Transliteration.ToBoldLatin(charValue.ToString()) : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Char"),
             TypeCode.Decimal => decimal.TryParse(value, CultureInfo.InvariantCulture, out var decimalValue) ? (decimal?)decimalValue : throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidComparison.Code, $"Cannot format value {value} as Decimal"),
@@ -800,23 +817,23 @@ private dynamic? FormatColumnValue<T>(string field, string? value) where T : cla
         }
     }
 
+    private static readonly HashSet<string> PostgresReservedWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ALL", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC", "BOTH",
+        "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "CURRENT_CATALOG",
+        "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER",
+        "DEFAULT", "DEFERRABLE", "DESC", "DISTINCT", "DO", "ELSE", "END", "EXCEPT", "FALSE",
+        "FETCH", "FOR", "FOREIGN", "FROM", "GRANT", "GROUP", "HAVING", "IN", "INITIALLY",
+        "INTERSECT", "INTO", "LEADING", "LIMIT", "LOCALTIME", "LOCALTIMESTAMP", "NEW", "NOT",
+        "NULL", "OFFSET", "OLD", "ON", "ONLY", "OR", "ORDER", "PLACING", "PRIMARY", "REFERENCES",
+        "RETURNING", "SELECT", "SESSION_USER", "SOME", "SYMMETRIC", "TABLE", "THEN", "TO",
+        "TRAILING", "TRUE", "UNION", "UNIQUE", "USER", "USING", "VARIADIC", "WHEN", "WHERE",
+        "WINDOW", "WITH"
+    };
+
     internal static string TryFormatColumnName(string columnName)
     {
-        var reservedWords = new HashSet<string>
-        {
-            "ALL", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC", "BOTH",
-            "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "CURRENT_CATALOG",
-            "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER",
-            "DEFAULT", "DEFERRABLE", "DESC", "DISTINCT", "DO", "ELSE", "END", "EXCEPT", "FALSE",
-            "FETCH", "FOR", "FOREIGN", "FROM", "GRANT", "GROUP", "HAVING", "IN", "INITIALLY",
-            "INTERSECT", "INTO", "LEADING", "LIMIT", "LOCALTIME", "LOCALTIMESTAMP", "NEW", "NOT",
-            "NULL", "OFFSET", "OLD", "ON", "ONLY", "OR", "ORDER", "PLACING", "PRIMARY", "REFERENCES",
-            "RETURNING", "SELECT", "SESSION_USER", "SOME", "SYMMETRIC", "TABLE", "THEN", "TO",
-            "TRAILING", "TRUE", "UNION", "UNIQUE", "USER", "USING", "VARIADIC", "WHEN", "WHERE",
-            "WINDOW", "WITH"
-        };
-
-        return reservedWords.Contains(columnName.ToUpper()) ? $"\"{columnName.PascalToCamelCase()}\"" : columnName.PascalToCamelCase();
+        return PostgresReservedWords.Contains(columnName) ? $"\"{columnName.PascalToCamelCase()}\"" : columnName.PascalToCamelCase();
     }
 
     private static Type GetArrayElementTypeOrThrow<T>(string fieldName, out Type propertyType)
@@ -979,9 +996,10 @@ private dynamic? FormatColumnValue<T>(string field, string? value) where T : cla
         return typeCode switch
         {
             TypeCode.Boolean => "::boolean",
-            TypeCode.Byte or TypeCode.SByte or TypeCode.UInt16 or TypeCode.UInt32 or TypeCode.UInt64 or TypeCode.Int16
-                or TypeCode.Int32 or TypeCode.Int64 or TypeCode.Double or TypeCode.Single => "::int",
-            TypeCode.Decimal => "::numeric",
+            TypeCode.Byte or TypeCode.SByte or TypeCode.UInt16 or TypeCode.Int16 or TypeCode.Int32 => "::int",
+            TypeCode.Int64 or TypeCode.UInt32 => "::bigint",
+            TypeCode.UInt64 or TypeCode.Decimal => "::numeric",
+            TypeCode.Double or TypeCode.Single => "::double precision",
             TypeCode.DateTime => "::timestamp",
             _ => "::text"
         };
@@ -1056,8 +1074,19 @@ private dynamic? FormatColumnValue<T>(string field, string? value) where T : cla
     private static (ProcessingType, Type) DetermineProcessingType(Type type, string? jsonPath)
     {
         var isJson = !string.IsNullOrEmpty(jsonPath);
-        var isJsonArray = isJson && typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string);
-        var innerType = isJsonArray ? type.GetGenericArguments()[0] : type;
+        var isJsonArray = isJson && typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string) && !typeof(IDictionary).IsAssignableFrom(type);
+        var innerType = type;
+        if (isJsonArray)
+        {
+            if (type.IsArray)
+                innerType = type.GetElementType()!;
+            else if (type.IsGenericType)
+                innerType = type.GetGenericArguments()[0];
+            else
+                innerType = type.GetInterfaces()
+                    .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                    ?.GetGenericArguments()[0] ?? type;
+        }
 
         return (isJsonArray ? ProcessingType.JsonArray : isJson ? ProcessingType.Json : ProcessingType.Regular, innerType);
     }

@@ -54,8 +54,7 @@ public class PagingTokenizationStrategy(ITokenizer tokenizer) : ITokenizationStr
 
     private static bool TryGetInnerGroup(string query, [NotNullWhen(true)] out string? innerGroup)
     {
-        var pagingSectionRegex = new Regex(TokenHelper.PagingSectionPattern);
-        var match = pagingSectionRegex.Match(query);
+        var match = TokenHelper.SafeMatch(query, TokenHelper.PagingSectionPattern);
 
         if (match.Success && !string.IsNullOrEmpty(match.Groups[1].Value))
         {

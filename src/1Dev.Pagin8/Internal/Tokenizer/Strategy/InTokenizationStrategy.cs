@@ -20,7 +20,7 @@ public class InTokenizationStrategy : ITokenizationStrategy
             ? TokenHelper.InPattern
             : TokenHelper.NestedInPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
 
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidIn.Code);
 

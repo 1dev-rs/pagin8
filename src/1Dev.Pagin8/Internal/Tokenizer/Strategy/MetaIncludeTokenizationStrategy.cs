@@ -19,7 +19,7 @@ public class MetaIncludeTokenizationStrategy : ITokenizationStrategy
 
         if (metaParts.Length != 2) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidMetaInclude.Code);
 
-        var match = Regex.Match(query, TokenHelper.MetaIncludePattern, RegexOptions.IgnoreCase);
+        var match = TokenHelper.SafeMatch(query, TokenHelper.MetaIncludePattern, RegexOptions.IgnoreCase);
 
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidMetaInclude.Code);
 

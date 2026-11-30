@@ -19,7 +19,7 @@ public class GroupTokenizationStrategy(ITokenizer tokenizer) : ITokenizationStra
             ? TokenHelper.GroupingPattern
             : TokenHelper.NestedGroupingPattern;
 
-        var match = Regex.Match(query, pattern);
+        var match = TokenHelper.SafeMatch(query, pattern);
 
         if (!match.Success) throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidGroup.Code);
 
@@ -33,6 +33,8 @@ public class GroupTokenizationStrategy(ITokenizer tokenizer) : ITokenizationStra
         var innerNesting = nestingLevel + 1;
 
         var innerTokens = tokenizer.Tokenize(innerGroup, innerNesting);
+        if (innerTokens.Count == 0)
+            throw new Pagin8Exception(Pagin8StatusCode.Pagin8_InvalidGroup.Code, "Group operator requires at least one filter condition.");
         TokenValidator.ValidateOnlyFilterTokens(innerTokens);
 
         var groupToken = new GroupToken(@operator.GetNestingOperator(), innerTokens, nestingLevel, isNegated, comment);

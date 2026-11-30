@@ -120,7 +120,22 @@ public sealed class DuckDbPagin8Command : DbCommand
         // DuckDB has no statement timeout: interrupt the query when it runs out.
         var timedOut = 0;
         using var timer = CommandTimeout > 0
-            ? new Timer(_ => { Interlocked.Exchange(ref timedOut, 1); _inner.Cancel(); }, null, TimeSpan.FromSeconds(CommandTimeout), Timeout.InfiniteTimeSpan)
+            ? new Timer(_ =>
+            {
+                Interlocked.Exchange(ref timedOut, 1);
+                try
+                {
+                    _inner.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Command already disposed before the timeout callback ran.
+                }
+                catch
+                {
+                    // Never allow an unhandled exception on a ThreadPool timer thread to tear down the process.
+                }
+            }, null, TimeSpan.FromSeconds(CommandTimeout), Timeout.InfiniteTimeSpan)
             : null;
 
         // DuckDB.NET turns a decimal parameter into text with the current culture when DuckDB casts

@@ -6,6 +6,8 @@ using Dapper;
 using InterpolatedSql.Dapper;
 using System.Collections.Concurrent;
 using System.Data;
+using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using System.Text.Json;
 
@@ -252,7 +254,7 @@ public class FilterProvider : IFilterProvider
         var selectParts = columns.Select(x =>
         {
             var camelName = JsonNamingPolicy.CamelCase.ConvertName(x.Property.Name);
-            var alias = $"{camelName}{x.Func[0]}{x.Func[1..].ToLower()}";
+            var alias = $"{camelName}{x.Func[0]}{x.Func[1..].ToLowerInvariant()}";
             return $"COALESCE({x.Func}({x.Property.Name}), 0) AS \"{alias}\"";
         });
 
@@ -286,8 +288,16 @@ public class FilterProvider : IFilterProvider
         if (row is null) return new Dictionary<string, decimal>();
 
         return ((IDictionary<string, object>)row)
-            .ToDictionary(kvp => kvp.Key, kvp => Convert.ToDecimal(kvp.Value ?? 0));
+            .ToDictionary(kvp => kvp.Key, kvp => ConvertAggregateToDecimal(kvp.Value));
     }
+
+    private static decimal ConvertAggregateToDecimal(object? value) => value switch
+    {
+        null => 0m,
+        decimal d => d,
+        BigInteger bi => (decimal)bi,
+        _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture)
+    };
 
     // Every provider reports a cancelled query the same way: SqlClient throws a SqlException
     // ("Operation cancelled by user"), DuckDB its own OperationCanceledException, Npgsql one for
@@ -307,6 +317,7 @@ public class FilterProvider : IFilterProvider
         }
     }
 
+    // IMPORTANT: viewName is developer-controlled SQL (table/view/subquery); NEVER pass untrusted user input here.
     private static FormattableString GetBaseQuery(string viewName)
         => $"/**select**/ FROM {viewName:raw} WHERE 1=1 /**filters**/";
 
